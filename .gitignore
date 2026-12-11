@@ -1,0 +1,23 @@
+# Ambiente virtual Python (NUNCA subir isso!)
+.venv/
+venv/
+env/
+
+# Cache e arquivos compilados do Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Arquivos temporários do VS Code e Windows
+.vscode/
+Thumbs.db
+desktop.ini
+
+# Logs temporários do TensorBoard / Stable-Baselines3 (se gerar)
+logs/
+tb_logs/
+
+# Vídeos brutos pesados (caso grave algum .mp4/.mkv dentro da pasta)
+*.mp4
+*.mkv
+*.avi

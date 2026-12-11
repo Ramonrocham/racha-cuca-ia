@@ -1,0 +1,59 @@
+{
+  "3x3 (Treino)": {
+    "init_manhattan": 11.55,
+    "BC": {
+      "success_rate": 65.0,
+      "touched_goal_rate": 65.0,
+      "mean_final_manhattan": 4.205,
+      "mean_steps": 42.31,
+      "max_steps": 60,
+      "timeout_rate": 4.5,
+      "premature_stop_rate": 30.5
+    },
+    "PPO": {
+      "success_rate": 0.5,
+      "mean_final_manhattan": 10.62,
+      "mean_steps": 59.74,
+      "max_steps": 60,
+      "timeout_rate": 99.5
+    }
+  },
+  "4x4 (Treino)": {
+    "init_manhattan": 20.25,
+    "BC": {
+      "success_rate": 0.0,
+      "touched_goal_rate": 32.5,
+      "mean_final_manhattan": 12.31,
+      "mean_steps": 119.76,
+      "max_steps": 160,
+      "timeout_rate": 74.0,
+      "premature_stop_rate": 26.0
+    },
+    "PPO": {
+      "success_rate": 0.0,
+      "mean_final_manhattan": 19.325,
+      "mean_steps": 160.0,
+      "max_steps": 160,
+      "timeout_rate": 100.0
+    }
+  },
+  "5x5 (Zero-Shot)": {
+    "init_manhattan": 28.44,
+    "BC": {
+      "success_rate": 0.0,
+      "touched_goal_rate": 8.5,
+      "mean_final_manhattan": 22.1,
+      "mean_steps": 350.925,
+      "max_steps": 400,
+      "timeout_rate": 87.5,
+      "premature_stop_rate": 12.5
+    },
+    "PPO": {
+      "success_rate": 0.0,
+      "mean_final_manhattan": 27.945,
+      "mean_steps": 400.0,
+      "max_steps": 400,
+      "timeout_rate": 100.0
+    }
+  }
+}
