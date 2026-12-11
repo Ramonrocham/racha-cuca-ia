@@ -7,48 +7,48 @@ from stable_baselines3 import PPO
 
 from env import SlidePuzzleEnv
 from model import BehaviorCloningNet
+from rl_agent import SelfTaughtRLAgent
 
 
-def load_models(bc_path="bc_model.pth", ppo_path="ppo_model.zip"):
+def load_models(version: str = "v2"):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    if version == "v1":
+        bc_path = "bc_model_v1.pth" if os.path.exists("bc_model_v1.pth") else "bc_model.pth"
+        rl_path = "ppo_model_v1.zip" if os.path.exists("ppo_model_v1.zip") else "ppo_model.zip"
+    else:
+        bc_path = "bc_model_v2.pth"
+        rl_path = "rl_value_v2.pth"
 
     bc_model = None
     if os.path.exists(bc_path):
         bc_model = BehaviorCloningNet(hidden_dim=64, num_blocks=4).to(device)
         bc_model.load_state_dict(torch.load(bc_path, map_location=device))
         bc_model.eval()
+        print(f"[OK] BC carregado: {bc_path}")
     else:
-        print(f"[Aviso] Arquivo '{bc_path}' não encontrado. Pulando modelo Supervisionado.")
+        print(f"[Aviso] Arquivo '{bc_path}' não encontrado.")
 
-    ppo_model = None
-    if os.path.exists(ppo_path):
-        ppo_model = PPO.load(ppo_path, device="cpu")
+    rl_model = None
+    if os.path.exists(rl_path):
+        if version == "v1":
+            rl_model = PPO.load(rl_path, device="cpu")
+        else:
+            rl_model = SelfTaughtRLAgent(model_path=rl_path)
+        print(f"[OK] RL carregado: {rl_path}")
     else:
-        print(f"[Aviso] Arquivo '{ppo_path}' não encontrado. Pulando modelo PPO.")
+        print(f"[Aviso] Arquivo '{rl_path}' não encontrado.")
 
-    return bc_model, ppo_model
-
-
-def get_ppo_action_and_probs(ppo_model: PPO, obs: np.ndarray):
-    """Extrai a ação determinística e as probabilidades do Actor do PPO para o visual."""
-    obs_tensor = torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0)
-    with torch.no_grad():
-        dist = ppo_model.policy.get_distribution(obs_tensor)
-        probs = dist.distribution.probs.squeeze(0).cpu().numpy()
-        action = int(np.argmax(probs))
-    return action, probs
+    return bc_model, rl_model
 
 
-def run_visual_duel(size: int = 3, scramble: int = 18, episodes: int = 3, fps: int = 6):
-    """
-    Roda os dois modelos no MESMO tabuleiro embaralhado com visualização estilo Universo Programado.
-    """
-    bc_model, ppo_model = load_models()
-    if bc_model is None and ppo_model is None:
-        print("Nenhum modelo treinado encontrado! Rode 'python train.py' primeiro.")
+def run_visual_duel(size: int = 3, scramble: int = 18, episodes: int = 3, fps: int = 6, version: str = "v2"):
+    bc_model, rl_model = load_models(version=version)
+    if bc_model is None and rl_model is None:
+        print("Nenhum modelo treinado encontrado!")
         return
 
-    # Ambiente gerador de tabuleiros base
+    use_v2 = (version == "v2")
     base_env = SlidePuzzleEnv(size=size, scramble_steps=scramble)
 
     for ep in range(1, episodes + 1):
@@ -56,15 +56,15 @@ def run_visual_duel(size: int = 3, scramble: int = 18, episodes: int = 3, fps: i
         initial_board = base_env.board.copy()
         initial_manhattan = base_env._manhattan(initial_board)
 
-        print(f"\n=== PARTIDA {ep}/{episodes} | Tabuleiro {size}x{size} | Manhattan Inicial: {initial_manhattan} ===")
+        print(f"\n=== PARTIDA {ep}/{episodes} ({version.upper()}) | {size}x{size} | Manhattan Inicial: {initial_manhattan} ===")
 
-        # 1. Turno do Modelo Supervisionado (Behavior Cloning)
+        # 1. Turno do Behavior Cloning (Supervisionado)
         if bc_model is not None:
             env_bc = SlidePuzzleEnv(
                 size=size,
                 allow_stop=True,
                 render_mode="human",
-                model_label="1. Supervisionado (BC)",
+                model_label=f"1. BC {version.upper()} (Supervisionado)",
             )
             obs = env_bc.set_board(initial_board)
             env_bc.render(fps=fps)
@@ -72,142 +72,75 @@ def run_visual_duel(size: int = 3, scramble: int = 18, episodes: int = 3, fps: i
 
             done = False
             while not done and env_bc.window is not None:
-                action, probs = bc_model.predict_action(obs, deterministic=True)
-                env_bc.action_probs = probs[:4]  # Mostra confiança nas 4 direções
+                mask = env_bc.get_valid_action_mask() if use_v2 else None
+                thresh = 0.45 if use_v2 else 0.0
+                action, probs = bc_model.predict_action(
+                    obs, deterministic=True, valid_mask=mask, stop_threshold=thresh
+                )
+                env_bc.action_probs = probs[:4]
                 obs, _, terminated, truncated, info = env_bc.step(action)
                 env_bc.render(fps=fps)
                 done = terminated or truncated
 
             print(
-                f"  [BC]  Resolvido: {info['solved']} | Lances: {env_bc.steps}/{env_bc.max_steps} "
+                f"  [BC {version}] Resolvido: {info['solved']} | Lances: {env_bc.steps}/{env_bc.max_steps} "
                 f"| Manhattan Final: {info['manhattan']} | Apertou Parar: {info['stopped']}"
             )
             time.sleep(1.5)
             env_bc.close()
 
-        # 2. Turno do Modelo Não Supervisionado / RL (PPO)
-        if ppo_model is not None:
-            env_ppo = SlidePuzzleEnv(
+        # 2. Turno do RL (PPO na v1 | Value-Net + Lookahead na v2)
+        if rl_model is not None:
+            label_rl = "2. Value-RL V2 (Lookahead)" if use_v2 else "2. PPO V1 (Model-Free)"
+            env_rl = SlidePuzzleEnv(
                 size=size,
                 allow_stop=False,
                 render_mode="human",
-                model_label="2. PPO (Reinforcement Learning)",
+                model_label=label_rl,
             )
-            obs = env_ppo.set_board(initial_board)
-            env_ppo.render(fps=fps)
+            obs = env_rl.set_board(initial_board)
+            env_rl.render(fps=fps)
             time.sleep(0.8)
 
             done = False
-            while not done and env_ppo.window is not None:
-                action, probs = get_ppo_action_and_probs(ppo_model, obs)
-                env_ppo.action_probs = probs
-                obs, _, terminated, truncated, info = env_ppo.step(action)
-                env_ppo.render(fps=fps)
+            while not done and env_rl.window is not None:
+                if use_v2:
+                    action, probs = rl_model.select_action(
+                        env_rl.board, visit_counts=env_rl.visit_counts, epsilon=0.0
+                    )
+                else:
+                    obs_t = torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0)
+                    with torch.no_grad():
+                        dist = rl_model.policy.get_distribution(obs_t)
+                        probs = dist.distribution.probs.squeeze(0).cpu().numpy()
+                        action = int(np.argmax(probs))
+
+                env_rl.action_probs = probs
+                obs, _, terminated, truncated, info = env_rl.step(action)
+                env_rl.render(fps=fps)
                 done = terminated or truncated
 
             print(
-                f"  [PPO] Resolvido: {info['solved']} | Lances: {env_ppo.steps}/{env_ppo.max_steps} "
+                f"  [RL {version}] Resolvido: {info['solved']} | Lances: {env_rl.steps}/{env_rl.max_steps} "
                 f"| Manhattan Final: {info['manhattan']}"
             )
             time.sleep(1.5)
-            env_ppo.close()
-
-
-def run_benchmark(num_episodes: int = 200):
-    """
-    Avalia ambos os modelos em 3x3, 4x4 e 5x5 (Zero-Shot) e imprime tabela para LinkedIn/Currículo.
-    """
-    bc_model, ppo_model = load_models()
-    if bc_model is None and ppo_model is None:
-        print("Nenhum modelo treinado encontrado! Rode 'python train.py' primeiro.")
-        return
-
-    configs = [
-        (3, 20, "3x3 (Treino)"),
-        (4, 35, "4x4 (Treino)"),
-        (5, 45, "5x5 (Zero-Shot)"),
-    ]
-
-    print("\n" + "=" * 88)
-    print(f"BENCHMARK COMPARATIVO ({num_episodes} tabuleiros inéditos por tamanho)")
-    print("=" * 88)
-    header = f"{'Tabuleiro':<16} | {'Modelo':<15} | {'Sucesso %':<10} | {'Manh. Final':<12} | {'Lances Méd.':<12} | {'Parada Premat.'}"
-    print(header)
-    print("-" * 88)
-
-    for size, scramble, label in configs:
-        base_env = SlidePuzzleEnv(size=size, scramble_steps=scramble)
-        boards = []
-        for _ in range(num_episodes):
-            base_env.reset()
-            boards.append(base_env.board.copy())
-
-        # Avalia Behavior Cloning
-        if bc_model is not None:
-            solved_cnt = 0
-            final_manhattans = []
-            steps_list = []
-            premature_stops = 0
-
-            for b in boards:
-                env = SlidePuzzleEnv(size=size, allow_stop=True)
-                obs = env.set_board(b)
-                done = False
-                while not done:
-                    action, _ = bc_model.predict_action(obs, deterministic=True)
-                    obs, _, terminated, truncated, info = env.step(action)
-                    done = terminated or truncated
-
-                if info["solved"]:
-                    solved_cnt += 1
-                elif info["stopped"]:
-                    premature_stops += 1
-                final_manhattans.append(info["manhattan"])
-                steps_list.append(env.steps)
-
-            print(
-                f"{label:<16} | {'Supervisionado':<15} | {solved_cnt/num_episodes*100:8.1f}% | "
-                f"{np.mean(final_manhattans):12.2f} | {np.mean(steps_list):12.1f} | "
-                f"{premature_stops/num_episodes*100:8.1f}%"
-            )
-
-        # Avalia PPO
-        if ppo_model is not None:
-            solved_cnt = 0
-            final_manhattans = []
-            steps_list = []
-
-            for b in boards:
-                env = SlidePuzzleEnv(size=size, allow_stop=False)
-                obs = env.set_board(b)
-                done = False
-                while not done:
-                    action, _ = get_ppo_action_and_probs(ppo_model, obs)
-                    obs, _, terminated, truncated, info = env.step(action)
-                    done = terminated or truncated
-
-                if info["solved"]:
-                    solved_cnt += 1
-                final_manhattans.append(info["manhattan"])
-                steps_list.append(env.steps)
-
-            print(
-                f"{label:<16} | {'PPO (RL)':<15} | {solved_cnt/num_episodes*100:8.1f}% | "
-                f"{np.mean(final_manhattans):12.2f} | {np.mean(steps_list):12.1f} | {'N/A':>9}"
-            )
-        print("-" * 88)
+            env_rl.close()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Visualização e Benchmark do Racha-Cuca AI")
-    parser.add_argument("--mode", choices=["watch", "eval"], default="watch", help="'watch' para Pygame, 'eval' para tabela")
-    parser.add_argument("--size", type=int, default=3, help="Tamanho do tabuleiro no modo watch (3, 4, 5...)")
-    parser.add_argument("--scramble", type=int, default=18, help="Passos de embaralhamento no modo watch")
-    parser.add_argument("--episodes", type=int, default=3, help="Quantidade de partidas no modo watch")
-    parser.add_argument("--fps", type=int, default=6, help="Velocidade dos lances na janela (FPS)")
+    parser = argparse.ArgumentParser(description="Visualização ao vivo do Racha-Cuca AI")
+    parser.add_argument("--version", choices=["v1", "v2"], default="v2")
+    parser.add_argument("--size", type=int, default=3)
+    parser.add_argument("--scramble", type=int, default=18)
+    parser.add_argument("--episodes", type=int, default=3)
+    parser.add_argument("--fps", type=int, default=6)
     args = parser.parse_args()
 
-    if args.mode == "watch":
-        run_visual_duel(size=args.size, scramble=args.scramble, episodes=args.episodes, fps=args.fps)
-    else:
-        run_benchmark(num_episodes=200)
+    run_visual_duel(
+        size=args.size,
+        scramble=args.scramble,
+        episodes=args.episodes,
+        fps=args.fps,
+        version=args.version,
+    )

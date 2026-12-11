@@ -1,0 +1,7 @@
+﻿Tabuleiro,Modelo,Sucesso (%),Passou Gabarito (%),Manhattan Inicial,Manhattan Final,Lances Médios,Limite N,Timeout / Loop (%),Parada Prematura (%)
+3x3 (Treino),BC v2 (Superv.),85.0,85.0,11.4,1.7,25.1,60,15.0,0.0
+3x3 (Treino),Value-RL v2 (Lookahead),38.0,38.0,11.4,5.0,48.9,60,62.0,0.0
+4x4 (Treino),BC v2 (Superv.),38.5,38.5,20.4,10.7,110.2,160,61.5,0.0
+4x4 (Treino),Value-RL v2 (Lookahead),1.0,1.0,20.4,25.7,158.9,160,99.0,0.0
+5x5 (Zero-Shot),BC v2 (Superv.),0.0,12.0,28.5,21.6,400.0,400,100.0,0.0
+5x5 (Zero-Shot),Value-RL v2 (Lookahead),0.0,0.0,28.5,55.6,400.0,400,100.0,0.0

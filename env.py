@@ -6,8 +6,8 @@ from gymnasium import spaces
 
 class SlidePuzzleEnv(gym.Env):
     """
-    Ambiente de Racha-Cuca (N x N) compatível com Gymnasium, Behavior Cloning e PPO.
-    Suporta visualização estilo 'Universo Programado' com probabilidades de ação.
+    Ambiente unificado de Racha-Cuca (N x N) — 3 canais espaciais.
+    Compatível tanto com Behavior Cloning (v1/v2) quanto com Value-RL (v4).
     """
     metadata = {"render_modes": ["human", "rgb_array"], "render_fps": 10}
 
@@ -22,17 +22,13 @@ class SlidePuzzleEnv(gym.Env):
     ):
         super().__init__()
         self.size = size
-        # Heurística padrão: ~2x o limite superior de lances ótimos
         self.max_steps = max_steps if max_steps is not None else self._default_max_steps(size)
         self.scramble_steps = scramble_steps
         self.allow_stop = allow_stop
         self.render_mode = render_mode
         self.model_label = model_label
 
-        # Ações: 0=Cima, 1=Baixo, 2=Esquerda, 3=Direita, (4=Parar se allow_stop=True)
         self.action_space = spaces.Discrete(5 if allow_stop else 4)
-
-        # Observação: 3 canais (Valor normalizado, Delta Y até o alvo, Delta X até o alvo)
         self.observation_space = spaces.Box(
             low=-1.0, high=1.0, shape=(3, size, size), dtype=np.float32
         )
@@ -41,15 +37,16 @@ class SlidePuzzleEnv(gym.Env):
         self.empty_pos = (self.size - 1, self.size - 1)
         self.steps = 0
         self.prev_dist = 0
+        self.visit_counts: dict[bytes, int] = {}
         self.stopped_by_agent = False
 
-        # Atributos visuais (Pygame)
+        # Pygame
         self.window = None
         self.clock = None
         self.font = None
         self.hud_font = None
         self.small_font = None
-        self.action_probs: np.ndarray | None = None  # Vetor de probabilidades para desenhar setas
+        self.action_probs: np.ndarray | None = None
 
     @staticmethod
     def _default_max_steps(size: int) -> int:
@@ -84,6 +81,10 @@ class SlidePuzzleEnv(gym.Env):
                     obs[2, r, c] = (c - tc) / self.size
         return obs
 
+    def get_valid_action_mask(self) -> np.ndarray:
+        n_actions = 5 if self.allow_stop else 4
+        return np.array([self._is_valid(a) for a in range(n_actions)], dtype=bool)
+
     def _is_valid(self, action: int) -> bool:
         if action == 4:
             return self.allow_stop
@@ -105,16 +106,19 @@ class SlidePuzzleEnv(gym.Env):
         self.board[r, c], self.board[nr, nc] = self.board[nr, nc], self.board[r, c]
         self.empty_pos = (nr, nc)
 
+    def _init_episode_state(self):
+        self.steps = 0
+        self.prev_dist = self._manhattan(self.board)
+        self.visit_counts = {self.board.tobytes(): 1}
+        self.stopped_by_agent = False
+        self.action_probs = None
+
     def set_board(self, board: np.ndarray) -> np.ndarray:
-        """Permite carregar exatamente o mesmo tabuleiro nos dois modelos para comparação justa."""
         self.board = board.copy()
         self.size = board.shape[0]
         zeros = np.argwhere(self.board == 0)
         self.empty_pos = (int(zeros[0][0]), int(zeros[0][1]))
-        self.steps = 0
-        self.prev_dist = self._manhattan(self.board)
-        self.stopped_by_agent = False
-        self.action_probs = None
+        self._init_episode_state()
         return self._get_obs()
 
     def reset(self, seed=None, options=None):
@@ -128,7 +132,6 @@ class SlidePuzzleEnv(gym.Env):
         self.board = self._get_goal()
         self.empty_pos = (self.size - 1, self.size - 1)
 
-        # Reverse Scrambling: garante 100% de tabuleiros solúveis
         last_move = -1
         opposites = {0: 1, 1: 0, 2: 3, 3: 2}
         for _ in range(self.scramble_steps):
@@ -137,15 +140,11 @@ class SlidePuzzleEnv(gym.Env):
             self._apply_move(move)
             last_move = move
 
-        # Evita iniciar já resolvido caso scramble_steps > 0
         if self.scramble_steps > 0 and self._manhattan(self.board) == 0:
             valid = [m for m in range(4) if self._is_valid(m)]
             self._apply_move(int(self.np_random.choice(valid)))
 
-        self.steps = 0
-        self.prev_dist = self._manhattan(self.board)
-        self.stopped_by_agent = False
-        self.action_probs = None
+        self._init_episode_state()
 
         if self.render_mode == "human":
             self.render()
@@ -156,40 +155,36 @@ class SlidePuzzleEnv(gym.Env):
         action = int(action)
         self.steps += 1
 
-        # Caso 1: Modelo Supervisionado escolheu 'Parar' (ação 4)
         if self.allow_stop and action == 4:
             self.stopped_by_agent = True
             solved = (self.prev_dist == 0)
-            reward = 50.0 if solved else -10.0
+            reward = 1.0 if solved else -1.0
             if self.render_mode == "human":
                 self.render()
             return (
                 self._get_obs(),
                 reward,
-                True,  # terminated
-                False,  # truncated
+                True,
+                False,
                 {"manhattan": self.prev_dist, "solved": solved, "stopped": True},
             )
 
-        # Caso 2: Movimento direcional (0..3)
         if not self._is_valid(action):
-            reward = -1.0  # Penalidade por tentar atravessar a parede
+            reward = -1.0
         else:
             self._apply_move(action)
-            curr_dist = self._manhattan(self.board)
-            # Reward Shaping: recompensa aproximar do objetivo, penaliza cada lance extra
-            reward = (self.prev_dist - curr_dist) * 1.0 - 0.1
-            self.prev_dist = curr_dist
+            self.prev_dist = self._manhattan(self.board)
+            h = self.board.tobytes()
+            self.visit_counts[h] = self.visit_counts.get(h, 0) + 1
+            reward = -0.05
 
         solved = (self.prev_dist == 0)
 
-        # No modo RL (allow_stop=False), resolver encerra imediatamente o episódio
         if not self.allow_stop:
             if solved:
-                reward += 50.0
+                reward = 1.0
             terminated = solved
         else:
-            # No modo Supervisionado, ele precisa acionar explicitamente 'Parar' (ou atingir max_steps)
             terminated = False
 
         truncated = (self.steps >= self.max_steps) and not terminated
@@ -205,36 +200,40 @@ class SlidePuzzleEnv(gym.Env):
             {"manhattan": self.prev_dist, "solved": solved, "stopped": False},
         )
 
-    def generate_bc_episode(self, scramble_steps: int) -> tuple[list[np.ndarray], list[int]]:
-        """
-        Gera uma trajetória completa (estado -> melhor ação) usando Reverse Scrambling,
-        terminando com a ação 4 ('Parar') no tabuleiro resolvido.
-        """
+    def generate_bc_episode(self, scramble_steps: int, inject_recovery_noise: bool = True):
         self.board = self._get_goal()
         self.empty_pos = (self.size - 1, self.size - 1)
         opposites = {0: 1, 1: 0, 2: 3, 3: 2}
 
-        states = []
-        actions = []
+        raw_moves = []
         last_move = -1
 
         for _ in range(scramble_steps):
             valid = [m for m in range(4) if m != opposites.get(last_move) and self._is_valid(m)]
             move = int(np.random.choice(valid))
             self._apply_move(move)
+            raw_moves.append(move)
             last_move = move
 
-            # O estado atual precisa do movimento inverso para voltar rumo à solução
+        states, actions = [], []
+        for move in reversed(raw_moves):
+            optimal_action = opposites[move]
+            if inject_recovery_noise and np.random.rand() < 0.15:
+                wrong_moves = [m for m in range(4) if m != optimal_action and self._is_valid(m)]
+                if wrong_moves:
+                    err_move = int(np.random.choice(wrong_moves))
+                    self._apply_move(err_move)
+                    states.append(self._get_obs())
+                    actions.append(opposites[err_move])
+                    self._apply_move(opposites[err_move])
+
             states.append(self._get_obs())
-            actions.append(opposites[move])
+            actions.append(optimal_action)
+            self._apply_move(optimal_action)
 
-        # Inverte para ficar na ordem cronológica (do embaralhado até o resolvido)
-        states.reverse()
-        actions.reverse()
-
-        # Adiciona o estado resolvido com o rótulo 4 ('Parar')
-        states.append(self._get_obs())
-        actions.append(4)
+        for _ in range(4):
+            states.append(self._get_obs())
+            actions.append(4)
 
         return states, actions
 
@@ -254,7 +253,6 @@ class SlidePuzzleEnv(gym.Env):
             self.hud_font = pygame.font.SysFont("Consolas", 16, bold=True)
             self.small_font = pygame.font.SysFont("Consolas", 14)
 
-        # Trata eventos da janela (evita travamento "Não respondendo" no Windows)
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.close()
@@ -262,7 +260,6 @@ class SlidePuzzleEnv(gym.Env):
 
         self.window.fill((20, 22, 28))
 
-        # Desenha as peças do tabuleiro
         for r in range(self.size):
             for c in range(self.size):
                 val = self.board[r, c]
@@ -283,10 +280,8 @@ class SlidePuzzleEnv(gym.Env):
                     txt = self.font.render(str(val), True, (245, 246, 250))
                     self.window.blit(txt, txt.get_rect(center=rect.center))
 
-        # Linha divisória do HUD
         pygame.draw.line(self.window, (55, 60, 72), (10, width + 4), (width - 10, width + 4), 2)
 
-        # HUD Inferior
         status = "RESOLVIDO!" if self.prev_dist == 0 else ("PAROU" if self.stopped_by_agent else "JOGANDO")
         status_color = (46, 204, 113) if self.prev_dist == 0 else (241, 196, 15)
 
@@ -304,12 +299,10 @@ class SlidePuzzleEnv(gym.Env):
         self.clock.tick(fps)
 
     def _draw_action_overlay(self, empty_rect: pygame.Rect):
-        """Desenha indicadores visuais da confiança da rede dentro do espaço vazio."""
         if self.action_probs is None:
             return
         cx, cy = empty_rect.center
         offset = empty_rect.width // 3
-        # Posições: 0=Cima, 1=Baixo, 2=Esquerda, 3=Direita
         dirs = [(0, -offset), (0, offset), (-offset, 0), (offset, 0)]
         for i, (dx, dy) in enumerate(dirs):
             if i < len(self.action_probs):

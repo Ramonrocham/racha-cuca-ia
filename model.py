@@ -68,14 +68,9 @@ class SizeAgnosticBackbone(nn.Module):
 
 
 class BehaviorCloningNet(nn.Module):
-    """
-    Modelo 1 (Supervisionado):
-    Usa o SizeAgnosticBackbone e prediz 5 ações:
-    0=Cima, 1=Baixo, 2=Esquerda, 3=Direita, 4=Parar
-    """
-    def __init__(self, hidden_dim: int = 64, num_blocks: int = 4):
+    def __init__(self, in_channels: int = 3, hidden_dim: int = 64, num_blocks: int = 4):
         super().__init__()
-        self.backbone = SizeAgnosticBackbone(in_channels=3, hidden_dim=hidden_dim, num_blocks=num_blocks)
+        self.backbone = SizeAgnosticBackbone(in_channels=in_channels, hidden_dim=hidden_dim, num_blocks=num_blocks)
         self.head = nn.Sequential(
             nn.Linear(self.backbone.out_features, 128),
             nn.SiLU(),
@@ -88,17 +83,34 @@ class BehaviorCloningNet(nn.Module):
         return self.head(features)
 
     @torch.no_grad()
-    def predict_action(self, obs_np, deterministic: bool = True):
-        """Helper para inferência e visualização no Pygame."""
+    def predict_action(
+        self,
+        obs_np,
+        deterministic: bool = True,
+        valid_mask=None,
+        stop_threshold: float = 0.45,
+    ):
+        """Helper v2 para inferência com máscara de bordas e limiar de confiança para Parar."""
         self.eval()
         device = next(self.parameters()).device
         tensor_obs = torch.as_tensor(obs_np, dtype=torch.float32, device=device).unsqueeze(0)
-        logits = self.forward(tensor_obs)
-        probs = torch.softmax(logits, dim=-1).squeeze(0).cpu().numpy()
+        logits = self.forward(tensor_obs).squeeze(0)
+
+        if valid_mask is not None:
+            mask_t = torch.as_tensor(valid_mask, dtype=torch.bool, device=device)
+            logits = logits.masked_fill(~mask_t, -1e9)
+
+        probs = torch.softmax(logits, dim=-1).cpu().numpy()
+
         if deterministic:
-            action = int(probs.argmax())
+            # Se a ação 'Parar' (índice 4) for a maior, exige atingir o limiar mínimo
+            best_action = int(probs.argmax())
+            if best_action == 4 and probs[4] < stop_threshold:
+                best_action = int(probs[:4].argmax())
+            action = best_action
         else:
             action = int(torch.multinomial(torch.tensor(probs), 1).item())
+
         return action, probs
 
 
